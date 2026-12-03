@@ -274,7 +274,7 @@ buildScene();
 
 const VS = `
 attribute vec3 aPos, aCol, aVec; attribute vec2 aSF;
-uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uGlowScale;
 varying vec4 vC;
 vec3 flow(vec3 p, float t){
   return vec3(
@@ -294,16 +294,24 @@ void main(){
   vec3 q = uR * p;
   float w = 6.0 - q.z;
   gl_Position = vec4(q.x*uF/uAsp, (q.y + 0.22)*uF, (-q.z*0.15 - uBias)*w, w);
-  gl_PointSize = uPs * 6.0 / w;
+  gl_PointSize = uPs * 6.0 / w * uGlowScale;
   vC = vec4(aCol, uAlpha * (1.0 - 0.45*tip));
 }`;
-const FS = `precision mediump float; varying vec4 vC; void main(){ gl_FragColor = vC; }`;
+const FS = `precision mediump float; varying vec4 vC; uniform float uPointMode; void main(){
+  if (uPointMode > 0.5) {
+    float r = length(gl_PointCoord - vec2(0.5));
+    float alpha = 1.0 - smoothstep(0.22, 0.5, r);
+    gl_FragColor = vec4(vC.rgb, vC.a * alpha);
+  } else {
+    gl_FragColor = vC;
+  }
+}`;
 function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
 const prog = gl.createProgram();
 gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
 gl.linkProgram(prog); gl.useProgram(prog);
 const loc = {}; for (const n of ['aPos', 'aCol', 'aVec', 'aSF']) loc[n] = gl.getAttribLocation(prog, n);
-const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair']) U[n] = gl.getUniformLocation(prog, n);
+const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair', 'uGlowScale', 'uPointMode']) U[n] = gl.getUniformLocation(prog, n);
 
 function buf(arr) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return { b, n: arr.length / 11 }; }
 const B = { pts: buf(PTS), hair: buf(HAIR), conn: buf(CONN) };
@@ -345,14 +353,22 @@ function frameLoop(now) {
   gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.5));
   gl.uniform1f(U.uHair, 1.0 + 0.45 * Math.sin(t * 0.55));
 
-  gl.disable(gl.BLEND); gl.depthMask(true);
-  gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uBias, 0);
+  // Soft additive bloom pass: gives the existing flower particles a luminous edge.
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.depthMask(false);
+  gl.uniform1f(U.uPointMode, 1); gl.uniform1f(U.uGlowScale, 3.1);
+  gl.uniform1f(U.uAlpha, 0.22); gl.uniform1f(U.uBias, 0);
   bind(B.pts); gl.drawArrays(gl.POINTS, 0, B.pts.n);
 
-  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-  gl.uniform1f(U.uAlpha, 0.2);
+  // Crisp circular particles remain on top so the lily keeps its original detail.
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(true);
+  gl.uniform1f(U.uGlowScale, 1.0); gl.uniform1f(U.uAlpha, 1.0);
+  gl.drawArrays(gl.POINTS, 0, B.pts.n);
+
+  // Fine connecting filaments and floating fibres.
+  gl.uniform1f(U.uPointMode, 0); gl.depthMask(false);
+  gl.uniform1f(U.uAlpha, 0.24); gl.uniform1f(U.uBias, 0);
   bind(B.conn); gl.drawArrays(gl.LINES, 0, B.conn.n);
-  gl.uniform1f(U.uAlpha, 0.7); gl.uniform1f(U.uBias, 0.004);
+  gl.uniform1f(U.uAlpha, 0.78); gl.uniform1f(U.uBias, 0.004);
   bind(B.hair); gl.drawArrays(gl.LINES, 0, B.hair.n);
   requestAnimationFrame(frameLoop);
 }
